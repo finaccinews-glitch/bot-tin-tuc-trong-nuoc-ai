@@ -5,14 +5,14 @@ from google import genai
 from flask import Flask
 from threading import Thread
 import os
+import asyncio 
 
-# ================= ĐÃ ĐƯỢC BẢO MẬT BẰNG SECRETS =================
-# CHÚ Ý: KHÔNG dán trực tiếp token thật vào đây nữa nhé!
-# Lệnh os.environ.get() sẽ tự động chạy sang Render để lấy mã bí mật của bạn.
+# ================= 1. CẤU HÌNH BẢO MẬT =================
 DISCORD_TOKEN = os.environ.get('DISCORD_TOKEN')
-CHANNEL_ID = 1479354220602855464
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY')
+CHANNEL_ID = 1479354220602855464
 
+# ================= 2. NGUỒN TIN TỨC =================
 RSS_URLS = [
     'https://vnexpress.net/rss/tin-noi-bat.rss',
     'https://vnexpress.net/rss/the-gioi.rss',
@@ -22,10 +22,21 @@ RSS_URLS = [
     'https://tuoitre.vn/rss/phap-luat.rss',
     'https://tuoitre.vn/rss/kinh-doanh.rss',
     'https://tuoitre.vn/rss/the-gioi.rss'
-    
 ]
 
-# --- PHẦN CODE MỚI: TẠO TRANG WEB ẢO ĐỂ GIỮ BOT THỨC ---
+# --- HÀM TÌM HÌNH ẢNH TRONG BÁO ---
+def get_image_url(entry):
+    if 'media_content' in entry and len(entry.media_content) > 0:
+        return entry.media_content[0].get('url')
+    if 'media_thumbnail' in entry and len(entry.media_thumbnail) > 0:
+        return entry.media_thumbnail[0].get('url')
+    if 'links' in entry:
+        for link in entry.links:
+            if 'image' in link.get('type', ''):
+                return link.get('href')
+    return None
+
+# ================= 3. TRANG WEB ẢO =================
 app = Flask(__name__)
 @app.route('/')
 def home():
@@ -37,12 +48,11 @@ def run():
 def keep_alive():
     t = Thread(target=run)
     t.start()
-# --------------------------------------------------------
 
+# ================= 4. KHỞI TẠO BOT & AI =================
 client = genai.Client(api_key=GEMINI_API_KEY)
-
 intents = discord.Intents.default()
-intents.message_content = True # Bật quyền đọc tin nhắn để chống trùng lặp
+intents.message_content = True 
 bot = commands.Bot(command_prefix='!', intents=intents)
 
 @bot.event
@@ -53,26 +63,21 @@ async def on_ready():
     if not check_news.is_running():
         check_news.start()
 
+# ================= 5. QUÉT BÁO TỰ ĐỘNG =================
 @tasks.loop(minutes=30) 
 async def check_news():
     channel = bot.get_channel(CHANNEL_ID)
     if not channel:
-        print("Không tìm thấy kênh Discord! Vui lòng kiểm tra lại CHANNEL_ID")
         return
 
     for url in RSS_URLS:
         try:
             feed = feedparser.parse(url)
             if feed.entries:
-                latest = feed.entries[0]
+                latest = feed.entries[0] 
                 
-                # --- BỘ LỌC CHỐNG TRÙNG LẶP ---
                 is_duplicate = False
                 async for message in channel.history(limit=20):
-                    # Kiểm tra xem link đã có trong tin nhắn hoặc Embed nào chưa
-                    if latest.link in message.content:
-                        is_duplicate = True
-                        break 
                     if message.embeds:
                         for embed in message.embeds:
                             if embed.url == latest.link:
@@ -82,13 +87,12 @@ async def check_news():
                 if not is_duplicate:
                     summary_text = latest.summary if 'summary' in latest else 'Không có tóm tắt.'
                     
-                    # === DẠY AI NHÂN CÁCH VÀ CÁCH PHÂN LOẠI TIN ===
                     prompt = f"""Tin tức: '{latest.title}'. Tóm tắt: '{summary_text}'. 
-                    Nhiệm vụ của bạn:
-                    1. Đóng vai một chuyên gia thị trường sắc sảo, thích cà khịa hài hước và hay dùng tiếng lóng của dân đầu tư.
-                    2. Viết bình luận khoảng 2-3 câu bằng tiếng Việt cho tin tức này.
-                    3. ĐÁNH GIÁ QUAN TRỌNG: Nếu đây là tin tức cực kỳ chấn động (ví dụ: bắt bớ, phá sản, thị trường sập, chính sách thay đổi lớn), bắt buộc phải mở đầu câu trả lời bằng chữ [HOT]. Nếu là tin bình thường, mở đầu bằng chữ [THƯỜNG].
-                    """
+                    Nhiệm vụ:
+                    1. Đóng vai chuyên gia thị trường sắc sảo.
+                    2. Viết bình luận 2-3 câu bằng tiếng Việt.
+                    3. Mở đầu bằng [HOT] nếu chấn động, [THƯỜNG] nếu bình thường.
+                    4. TUYỆT ĐỐI KHÔNG dùng ký hiệu || trong câu trả lời."""
                     
                     try:
                         response = client.models.generate_content(
@@ -96,28 +100,25 @@ async def check_news():
                             contents=prompt,
                         )
                         ai_comment = response.text
-                    except Exception as e:
-                        print(f"Lỗi AI: {e}")
-                        ai_comment = "[THƯỜNG] AI đang đi cà phê rồi, anh em tự đọc link gốc nhé!"
+                    except Exception:
+                        ai_comment = "[THƯỜNG] AI đang bận chút xíu, anh em bấm vào tiêu đề đọc tạm nhé!"
 
-                    # Lấy tên nguồn báo
                     try:
                         domain_name = url.split('/')[2] 
                     except:
                         domain_name = "Nguồn bên ngoài"
                     
-                    # === XỬ LÝ KẾT QUẢ VÀ THIẾT KẾ GIAO DIỆN EMBED ===
-                    embed_color = 0x2ecc71 # Mặc định: Màu xanh lá cây (Tin thường)
-                    alert_msg = "" # Mặc định: Không tag ai
+                    embed_color = 0x2ecc71 
+                    # Đã sửa: Không để trống nội dung để tránh Discord gom tin nhắn
+                    alert_msg = "📰 **Tin thị trường mới nhất:**" 
                     
                     if "[HOT]" in ai_comment.upper():
-                        embed_color = 0xe74c3c # Chuyển sang màu Đỏ báo động
-                        alert_msg = "@everyone 🚨 **CÓ BIẾN LỚN ANH EM ƠI!**"
+                        embed_color = 0xe74c3c 
+                        alert_msg = "🚨 **CÓ BIẾN LỚN ANH EM ƠI!**"
                         ai_comment = ai_comment.replace("[HOT]", "").replace("[hot]", "").strip()
                     else:
                         ai_comment = ai_comment.replace("[THƯỜNG]", "").replace("[thường]", "").strip()
 
-                    # Tạo khung Embed xịn xò
                     embed = discord.Embed(
                         title=latest.title, 
                         url=latest.link, 
@@ -125,23 +126,79 @@ async def check_news():
                         color=embed_color
                     )
                     embed.set_author(name=f"Nguồn: {domain_name}")
-                    embed.set_footer(text="Cập nhật tự động bởi Trợ lý AI")
+                    
+                    img = get_image_url(latest)
+                    if img:
+                        embed.set_image(url=img)
 
-                    hidden_link = f"|| {latest.link} ||" 
+                    await channel.send(content=alert_msg, embed=embed)
+                    await asyncio.sleep(5) # Tăng lên 5 giây để Discord không đánh dấu spam
                     
-                    # Gửi lên kênh Discord
-                    await channel.send(content=f"{alert_msg}\n{hidden_link}", embed=embed)
-                    print(f"Đã gửi bài báo mới: {latest.title}")
-                    
-        except Exception as e:
-            print(f"Lỗi khi xử lý {url}: {e}")
+        except Exception:
             pass
 
-# Bật trang web ảo lên trước khi chạy bot
+# ================= 6. LỆNH GỌI THỦ CÔNG: !tinmoi =================
+@bot.command(name='tinmoi')
+async def tinmoi(ctx):
+    await ctx.send("⏳ Đang lướt báo và nhờ AI phân tích từng tin một, sếp đợi em vài giây nhé...")
+    for url in RSS_URLS:
+        try:
+            feed = feedparser.parse(url)
+            if feed.entries:
+                latest = feed.entries[0] 
+                summary_text = latest.summary if 'summary' in latest else 'Không có tóm tắt.'
+                
+                prompt = f"""Tin tức: '{latest.title}'. Tóm tắt: '{summary_text}'. 
+                Nhiệm vụ: Đóng vai chuyên gia tin tức kinh tế, bình luận 2-3 câu bằng tiếng Việt. 
+                Mở đầu bằng [HOT] hoặc [THƯỜNG]. TUYỆT ĐỐI KHÔNG dùng ký hiệu ||."""
+                
+                try:
+                    response = client.models.generate_content(
+                        model='gemini-2.5-flash',
+                        contents=prompt,
+                    )
+                    ai_comment = response.text
+                except Exception:
+                    ai_comment = "[THƯỜNG] AI đang bận, anh em bấm vào tiêu đề đọc tin gốc nhé!"
+
+                try:
+                    domain_name = url.split('/')[2] 
+                except:
+                    domain_name = "Nguồn bên ngoài"
+                
+                embed_color = 0x2ecc71
+                # Đã sửa: Luôn có chữ đi kèm để tránh lỗi ẩn nội dung
+                alert_msg = "📰 **Tin thị trường mới nhất:**"
+                
+                if "[HOT]" in ai_comment.upper():
+                    embed_color = 0xe74c3c
+                    alert_msg = "🚨 **TIN NÓNG ĐÂY!**"
+                    ai_comment = ai_comment.replace("[HOT]", "").replace("[hot]", "").strip()
+                else:
+                    ai_comment = ai_comment.replace("[THƯỜNG]", "").replace("[thường]", "").strip()
+
+                embed = discord.Embed(
+                    title=latest.title, 
+                    url=latest.link, 
+                    description=f"🤖 **Góc nhìn chuyên gia:**\n{ai_comment}", 
+                    color=embed_color
+                )
+                embed.set_author(name=f"Nguồn: {domain_name}")
+
+                img = get_image_url(latest)
+                if img:
+                    embed.set_image(url=img)
+                
+                await ctx.send(content=alert_msg, embed=embed)
+                await asyncio.sleep(5) # Tăng lên 5 giây để AI và Discord cùng kịp thở
+
+        except Exception:
+            pass
+
+# ================= 7. KÍCH HOẠT HỆ THỐNG =================
 keep_alive()
 
-# Chạy bot
 if DISCORD_TOKEN:
     bot.run(DISCORD_TOKEN)
 else:
-    print("LỖI: Chưa tìm thấy DISCORD_TOKEN trong ổ khóa của Render!")
+    print("LỖI: Chưa tìm thấy DISCORD_TOKEN trong ổ khóa của Replit!")
